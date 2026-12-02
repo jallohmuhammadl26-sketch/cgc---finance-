@@ -143,7 +143,6 @@ DB.set=dm(DEF(),DB.set||{});if(['fy','month','week','day'].indexOf(DB.set.per)<0
 const save=()=>{try{stor().setItem(KEY,JSON.stringify(DB))}catch(e){toast('Phone storage is full. Download a backup in Settings.',1)}};
 const S={fy:fyOf(today()),gen:null,vfy:fyOf(today()),vm:today().slice(0,7),wd:today(),sc:0,unl:0,ed:null,pre:'',user:null,token:'',view:'boot',tab:'add',m:today(),per:DB.set.per,rp:'day',rref:today(),q:'',st:'',last:null,sub:'',hu:'',busy:0};
 const useSrv=()=>true;
-/* PASTE your Google Apps Script Web App link between the quotes (once). Everyone then just opens the app and signs in. */
 const SERVER_URL='https://script.google.com/macros/s/AKfycbwV4mmpPeprGwuuUwEsTLbU5F7zNi1L5Uq69ldjlyJ93sX1CBCLGN-KAjrWsjsx-T3V/exec';
 const APP_URL=location.href.split('#')[0].split('?')[0];
 const can=p=>!!(S.user&&S.user.perms&&S.user.perms[p]);
@@ -152,6 +151,92 @@ async function sha(s){const b=await crypto.subtle.digest('SHA-256',new TextEncod
 function srv(b){return new Promise((res,rej)=>{
  if(!/^https:\/\/script\.google\.com\//.test(SERVER_URL))return rej(new Error('The app is not linked to its Google server yet. Ask the Head Administrator.'));
  fetch(SERVER_URL,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(b)}).then(r=>r.json()).then(j=>{if(!j||!j.ok)rej(new Error((j&&j.err)||'The server did not accept this.'));else res(j)}).catch(e=>rej(new Error('Cannot reach the server. Check your internet and try again.')))})}
+let tt;function toast(m,bad){const t=$('#toast');t.textContent=m;t.className=bad?'bad':'';t.style.display='block';clearTimeout(tt);tt=setTimeout(()=>t.style.display='none',bad?5000:2600)}
+function act(a,d){const x={id:uid(),t:Date.now(),u:S.user?S.user.u:'',n:S.user?S.user.name:'',a,d:d||''};DB.act.push(x);DB.dirtyAct.push(x.id);if(DB.act.length>3000)DB.act.splice(0,500)}
+/* ---------- dates and totals ---------- */
+const D=s=>new Date(s+'T00:00:00');
+function wk(ref){const d=D(ref),k=(d.getDay()+6)%7,a=new Date(d);a.setDate(d.getDate()-k);const b=new Date(a);b.setDate(a.getDate()+6);return[iso(a),iso(b)]}
+function fyOf(d){const y=+d.slice(0,4);return+d.slice(5,7)===12?y+1:y}
+function inP(r,p,ref){const d=r.date;if(p==='all')return true;if(p==='fy'){const y=String(ref).length===4?+ref:fyOf(ref);return d>=(y-1)+'-12-01'&&d<=y+'-11-30'}if(p==='day')return d===ref;if(p==='week'){const w=wk(ref);return d>=w[0]&&d<=w[1]}if(p==='month')return d.slice(0,7)===ref.slice(0,7);if(p==='year')return d.slice(0,4)===ref.slice(0,4);return true}
+function tot(rs){const o={};CUR.forEach(c=>{o[c]={pend:0,pendT:0,pendO:0,expenses:0,expT:0,expO:0};INC.forEach(k=>o[c][k]=0)});
+ rs.forEach(r=>{if(r.void||MONEY.indexOf(r.dept)<0)return;const t=o[r.cur];if(!t)return;
+  if(r.dept==='expenses'){const tf=r.src==='tithes';if(r.status==='Approved'){t.expenses+=r.amt;if(tf)t.expT+=r.amt;else t.expO+=r.amt}else if(r.status==='Pending'){t.pend+=r.amt;if(tf)t.pendT+=r.amt;else t.pendO+=r.amt}}else t[r.dept]+=r.amt});
+ CUR.forEach(c=>{const t=o[c];t.inc=INC.reduce((a,k)=>a+t[k],0);t.titheAv=t.tithes-t.expT;t.offAv=t.offerings-t.expO;t.bal=t.inc-t.expenses});return o}
+function attTot(rs){const o={men:0,women:0,youths:0,children:0,total:0,n:0};rs.forEach(r=>{if(r.void||r.dept!=='attendance')return;o.men+=+r.men||0;o.women+=+r.women||0;o.youths+=+r.youths||0;o.children+=+r.children||0;o.total+=+r.total||0;o.n++});return o}
+const lrdEq=r=>r.cur==='USD'?r.amt*(r.rate||DB.set.rate):r.amt;
+const sumK=(rs,dept,kind,cur)=>rs.reduce((a,r)=>a+(!r.void&&r.dept===dept&&r.cur===cur&&(kind==null||r.kind===kind)&&(dept!=='expenses'||r.status==='Approved')?r.amt:0),0);
+const byD=(a,b)=>(b.date+b.time).localeCompare(a.date+a.time)||b.upd-a.upd;
+/* ---------- sync and merge ---------- */
+function merge(j){
+ (j.recs||[]).forEach(r=>{const i=DB.recs.findIndex(x=>x.id===r.id);if(i<0)DB.recs.push(r);else if(!DB.dirty.includes(r.id))DB.recs[i]=r});
+ (j.acts||[]).forEach(a=>{if(!DB.act.some(x=>x.id===a.id))DB.act.push(a)});
+ if(j.admins)DB.admins=j.admins;
+ if(j.set&&(j.setAt||0)>=(DB.setAt||0)){DB.set=dm(DEF(),j.set);DB.setAt=j.setAt||0}
+ if(j.now)DB.since=j.now;save()}
+function setSt(t){S.st=t;const e=$('#st');if(e)e.textContent=t}
+async function sync(){
+ if(!useSrv()||!S.token||S.busy)return;S.busy=1;setSt('Syncing...');
+ try{const ids=DB.dirty.slice(),aids=DB.dirtyAct.slice();
+  const recs=ids.map(id=>DB.recs.find(r=>r.id===id)).filter(Boolean),acts=aids.map(id=>DB.act.find(a=>a.id===id)).filter(Boolean);
+  const sendSet=DB.setDirty&&can('settings');
+  const j=await srv({a:'sync',t:S.token,since:DB.since,recs,acts,set:sendSet?DB.set:null,setAt:DB.setAt||0});
+  DB.dirty=DB.dirty.filter(x=>!ids.includes(x));DB.dirtyAct=DB.dirtyAct.filter(x=>!aids.includes(x));if(sendSet)DB.setDirty=false;
+  merge(j);if(j.setLocked){DB.setDirty=true;S.unl=0}setSt('Synced');if(j.rej&&j.rej.length)toast('The server did not accept '+j.rej.length+' record(s). Check your permissions.',1);
+  const f=document.activeElement;if(!f||!/INPUT|SELECT|TEXTAREA/.test(f.tagName))render();
+ }catch(e){setSt('Saved on this phone');if(/Sign in again/i.test(e.message)){S.user=null;S.token='';LS.removeItem(SKEY);go('login')}}
+ finally{S.busy=0}}
+/* ---------- sign in ---------- */
+const b64u=s=>btoa(s).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+const unb64u=s=>atob(s.replace(/-/g,'+').replace(/_/g,'/'));
+function useLink(){const h=location.hash.replace(/^#/,'');if(!h)return;const p=new URLSearchParams(h);
+ try{const s=p.get('s');if(s){const u=unb64u(s);if(/^https:\/\/script\.google\.com\//.test(u))LS.setItem(UKEY,u)}}catch(e){}
+ if(p.get('u'))S.pre=p.get('u');try{history.replaceState(null,'',location.pathname+location.search)}catch(e){}}
+const idleMin=()=>own()?DB.set.timeout:Math.min(10,DB.set.timeout);
+const sessSave=()=>{if(S.user)stor().setItem(SKEY,JSON.stringify({user:S.user,token:S.token,exp:Date.now()+idleMin()*60000}))};
+async function login(u,p,remember){u=(u||'').trim();let usr;
+ if(useSrv()){const j=await srv({a:'login',u,p});S.token=j.token;usr=j.user;merge(j);DB.since=0}
+ else{const a=DB.admins.find(x=>x.u.toLowerCase()===u.toLowerCase());if(!a||!a.active||await sha(a.salt+'|'+p)!==a.hash)throw new Error('Wrong username or password.');usr=pub(a)}
+ LS.setItem('cgc_own',remember?'1':'0');
+ if(own()){sessionStorage.removeItem(KEY)}else{LS.removeItem(KEY)}
+ S.user=usr;S.unl=0;S.per=DB.set.per;act('Signed in',own()?'own device':'borrowed device');save();sessSave();go('home');sync()}
+async function setupFirst(f){
+ if((f.p||'').length<6)throw new Error('The password needs at least 6 characters.');
+ if((f.sp||'').length<4)throw new Error('The settings password needs at least 4 characters.');
+ if(!(f.u||'').trim()||!(f.name||'').trim())throw new Error('Enter the name and username.');
+ DB.set.church.name=(f.church||'').trim()||DB.set.church.name;DB.setDirty=true;DB.setAt=Date.now();
+ if(useSrv()){await srv({a:'setup',u:f.u.trim(),name:f.name.trim(),p:f.p,sp:f.sp,set:DB.set,setAt:DB.setAt})}
+ else{const salt=uid(),ss=uid();DB.admins.push({u:f.u.trim(),name:f.name.trim(),role:'assoc',salt,hash:await sha(salt+'|'+f.p),perms:Object.assign({},DP.assoc),active:true,email:'',wa:''});DB.setPw={s:ss,h:await sha(ss+'|'+f.sp)}}
+ save();await login(f.u,f.p,true)}
+async function logout(msg){
+ if(useSrv()&&S.token&&DB.dirty.length){try{await sync()}catch(e){}}
+ if(!own()&&DB.dirty.length&&!confirm('Some records are not uploaded yet. If you sign out now they will be deleted from this device. Sign out anyway?'))return;
+ if(useSrv()&&S.token){try{await srv({a:'logout',t:S.token})}catch(e){}}
+ if(S.user&&own()){act('Signed out','');save()}
+ LS.removeItem(SKEY);sessionStorage.removeItem(SKEY);
+ if(!own()){sessionStorage.removeItem(KEY);LS.removeItem(KEY);DB=blankDB();DB.set=dm(DEF(),{})}
+ S.user=null;S.token='';S.unl=0;S.pre='';go('login');if(msg)toast(msg)}
+/* ---------- records ---------- */
+const find=id=>DB.recs.find(r=>r.id===id);
+const newRec=(k,o)=>Object.assign({id:uid(),dept:k,time:nowT(),by:S.user.u,byName:S.user.name,upd:Date.now(),void:0,rate:DB.set.rate},o);
+const rcNo=(k,d)=>DEPTS[k].pre+'-'+d.replace(/-/g,'')+'-'+Math.random().toString(36).slice(2,6).toUpperCase();
+function pushRec(r,m){DB.recs.push(r);DB.dirty.push(r.id);act(m,r.rc||'');save();sync()}
+const members=()=>DB.recs.filter(r=>r.dept==='member'&&!r.void).sort((a,b)=>a.name.localeCompare(b.name));
+const hasMember=n=>DB.recs.some(r=>r.dept==='member'&&!r.void&&r.name.trim().toLowerCase()===n.trim().toLowerCase());
+function addMember(n,ph){n=(n||'').trim();if(!can('record'))throw new Error('You do not have permission to add names.');if(!n)throw new Error('Enter the name.');if(hasMember(n))throw new Error(n+' is already on the list.');pushRec(newRec('member',{name:n,ph:(ph||'').trim(),date:today(),rc:rcNo('member',today())}),'Registered tithe payer')}
+const tithePaid=k=>getList('tx').indexOf(k)>=0;
+const snap=r=>r.dept==='attendance'?'Attendance, '+r.kind+', '+fd(r.date)+': Men '+r.men+', Women '+r.women+', Youths '+r.youths+', Children '+r.children+', Total '+r.total:r.dept==='activities'?'Activity: '+r.name+' ('+r.kind+'), '+fd(r.date):DEPTS[r.dept].t+(r.kind?' - '+r.kind:'')+', '+fd(r.date)+': '+fm(r.amt,r.cur)+(r.name?' | '+r.name:'')+(r.pu?' | '+r.pu:'')+(r.src?' | paid from '+r.src:'');
+function buildRec(k,f){const d=DEPTS[k];
+ if(k==='expenses'?!can('expense'):!can('record'))throw new Error('You do not have permission to add this.');
+ if(k==='tithes')f.name=((f.name||'').trim()||(f.member||'').trim());
+ const amt=parseFloat(f.amt);if(!(amt>0))throw new Error('Enter an amount greater than zero.');
+ if(!f.date)throw new Error('Choose the date.');
+ if(d.req&&!(f.name||'').trim())throw new Error(k==='tithes'?'Choose the member from the list, or type a name.':'Enter the '+(d.nm||'name').toLowerCase()+'.');
+ if(k==='expenses'){if(!(f.kind||'').trim())throw new Error('Choose the expense from the list.');if(f.kind==='Other'&&!(f.pu||'').trim())throw new Error('Describe the expense.')}
+ if(f.date<'2025-12-01'&&!confirm('This date is before December 2025, when the first financial year starts. Save anyway?'))return null;
+ const src=k==='expenses'?(f.src==='tithes'||f.src==='offerings'?f.src:(tithePaid(f.kind)?'tithes':'offerings')):'';
+ if(k==='expenses'){const y=fyOf(f.date),t=tot(DB.recs.filter(r=>fyOf(r.date)===y&&r.id!==f.skip))[f.cur],av=src==='tithes'?t.titheAv-t.pendT:t.offAv-t.pendO;
+  if(amt>av&&!confirm('This is more than the '+src+' available in the financial year '+fyLabel(y)+' ('+fm(av,f.cur)+'). Tithes are for pastors and church workers. Other expenses come from offerings. Save anyway?'))return null}
+ return newRec(k,{kind:f.kind||'',date:f.date,cur:f.cur,amt,name:(f.name||'').trim(),method:f.method||'',pu:(f.pu||'').trim(),ref:(f.ref||'').trim(),auth:(f.auth||'').trim(),note:(f.note||'').trim(),src,status:k==='expenses'?'Pending':'',rc:rcNo(k,f.date)})}
 function buildAtt(f){if(!can('record'))throw new Error('You do not have permission to add this.');
  const n=k=>Math.max(0,parseInt(f[k],10)||0),m=n('men'),w=n('women'),y=n('youths'),c=n('children'),t=m+w+y+c;
  if(!f.date)throw new Error('Choose the date.');if(t<1)throw new Error('Enter at least one number.');
